@@ -1,0 +1,65 @@
+# Builds dash.exe on Windows.
+#   push a tag such as v1.0.0  ->  build, test and publish a GitHub release
+#   "Run workflow" button      ->  build and test only (exe kept as an artifact)
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed to create the release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: dash  # the raw weather data is not needed to build
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Build dash.exe
+        shell: cmd
+        run: dash\build.bat
+
+      - name: Test dash.exe
+        shell: pwsh
+        run: |
+          $server = Start-Process dash\dist\dash.exe -ArgumentList '--no-browser' -PassThru
+          try {
+            $url = 'http://127.0.0.1:8050'
+            Invoke-WebRequest "$url/_dash-layout" -RetryIntervalSec 2 -MaximumRetryCount 30 | Out-Null
+            Invoke-WebRequest "$url/_dash-component-suites/plotly/package_data/plotly.min.js" | Out-Null
+            Invoke-WebRequest "$url/assets/style.css" | Out-Null
+            # one real callback: catches modules wrongly left out of the exe
+            $body = @{
+              output         = '..cities.options...cities.value..'
+              outputs        = @(@{ id = 'cities'; property = 'options' }, @{ id = 'cities'; property = 'value' })
+              inputs         = @(@{ id = 'countries'; property = 'value'; value = @('TUN') })
+              state          = @(@{ id = 'cities'; property = 'value'; value = $null })
+              changedPropIds = @('countries.value')
+            } | ConvertTo-Json -Depth 5
+            $reply = Invoke-WebRequest "$url/_dash-update-component" -Method Post -ContentType 'application/json' -Body $body
+            if ($reply.Content -notmatch 'GABES') { throw "unexpected callback reply: $($reply.Content)" }
+          }
+          finally {
+            taskkill /T /F /PID $server.Id  # the one-file exe runs as two processes
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dash-windows
+          path: dash/dist/dash.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dash/dist/dash.exe --title "$GITHUB_REF_NAME" --generate-notes

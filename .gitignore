@@ -1,0 +1,7 @@
+.venv/
+.venv-build/
+__pycache__/
+weather.duckdb
+weather.duckdb.wal
+dash/build/
+dash/dist/
